@@ -28,16 +28,30 @@ static int32_t recover_log_checkpoint(log_persistent_manager * manager)
         }
         return -1;
     }
-    fseek(tmpFile, 0, SEEK_END);
+    if (fseek(tmpFile, 0, SEEK_END) != 0)
+    {
+        fclose(tmpFile);
+        return -1;
+    }
     long pos = ftell(tmpFile);
+    if (pos < 0)
+    {
+        fclose(tmpFile);
+        return -1;
+    }
     if (pos == 0)
     {
         // empty file
+        fclose(tmpFile);
         return 0;
     }
     long fixedPos = pos - pos%sizeof(log_persistent_checkpoint);
     long lastPos = fixedPos == 0? 0 : fixedPos - sizeof(log_persistent_checkpoint);
-    fseek(tmpFile, lastPos, SEEK_SET);
+    if (fseek(tmpFile, lastPos, SEEK_SET) != 0)
+    {
+        fclose(tmpFile);
+        return -1;
+    }
     if (1 != fread((void *)&(manager->checkpoint), sizeof(log_persistent_checkpoint), 1, tmpFile))
     {
         fclose(tmpFile);
@@ -275,6 +289,14 @@ int log_persistent_manager_is_buffer_enough(log_persistent_manager *manager,
 static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
                                                 log_producer_manager *producer_manager)
 {
+    if (NULL == manager->ring_file)
+    {
+        aos_error_log("project %s, logstore %s, ring_file is NULL",
+                     manager->config->project ? manager->config->project : "unknown",
+                     manager->config->logstore ? manager->config->logstore : "unknown");
+        return -1;
+    }
+    
     int rst = recover_log_checkpoint(manager);
     if (rst != 0)
     {
@@ -350,8 +372,19 @@ static int log_persistent_manager_recover_inner(log_persistent_manager *manager,
             if (buffer != NULL)
             {
                 free(buffer);
+                buffer = NULL;
             }
+            
             buffer = (char *)malloc(header.log_size * 2);
+            if (NULL == buffer)
+            {
+                aos_error_log("project %s, logstore %s, malloc failed for size %zu",
+                              manager->config->project ? manager->config->project : "unknown",
+                              manager->config->logstore ? manager->config->logstore : "unknown",
+                              header.log_size * 2);
+                return -2;
+            }
+            
             max_buffer_size = header.log_size * 2;
         }
         rst = log_ring_file_read(manager->ring_file, fileOffset + sizeof(log_persistent_item_header), buffer, header.log_size);
